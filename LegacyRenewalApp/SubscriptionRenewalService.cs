@@ -8,13 +8,15 @@ namespace LegacyRenewalApp
         private readonly ISubscriptionPlanRepository _planRepository;
         private readonly IBillingGateway _billingGateway;
         private readonly RenewalRequestValidator _requestValidator;
+        private readonly DiscountCalculator _discountCalculator;
 
             public SubscriptionRenewalService()
                 : this(
                     new CustomerRepository(),
                     new SubscriptionPlanRepository(),
                     new LegacyBillingGatewayAdapter(),
-                    new RenewalRequestValidator())
+                    new RenewalRequestValidator(),
+                    new DiscountCalculator())
             {
             }
 
@@ -22,12 +24,14 @@ namespace LegacyRenewalApp
                 ICustomerRepository customerRepository,
                 ISubscriptionPlanRepository planRepository,
                 IBillingGateway billingGateway, 
-                RenewalRequestValidator requestValidator)
+                RenewalRequestValidator requestValidator, 
+                DiscountCalculator discountCalculator)
             {
                 _customerRepository = customerRepository;
                 _planRepository = planRepository;
                 _billingGateway = billingGateway;
                 _requestValidator = requestValidator;
+                _discountCalculator = discountCalculator;
             }
 
         public RenewalInvoice CreateRenewalInvoice(
@@ -65,63 +69,16 @@ namespace LegacyRenewalApp
 
 
             decimal baseAmount = (plan.MonthlyPricePerSeat * seatCount * 12m) + plan.SetupFee;
-            decimal discountAmount = 0m;
-            string notes = string.Empty;
 
-            if (customer.Segment == "Silver")
-            {
-                discountAmount += baseAmount * 0.05m;
-                notes += "silver discount; ";
-            }
-            else if (customer.Segment == "Gold")
-            {
-                discountAmount += baseAmount * 0.10m;
-                notes += "gold discount; ";
-            }
-            else if (customer.Segment == "Platinum")
-            {
-                discountAmount += baseAmount * 0.15m;
-                notes += "platinum discount; ";
-            }
-            else if (customer.Segment == "Education" && plan.IsEducationEligible)
-            {
-                discountAmount += baseAmount * 0.20m;
-                notes += "education discount; ";
-            }
+            var discountResult = _discountCalculator.Calculate(
+                customer,
+                plan,
+                seatCount,
+                baseAmount,
+                useLoyaltyPoints);
 
-            if (customer.YearsWithCompany >= 5)
-            {
-                discountAmount += baseAmount * 0.07m;
-                notes += "long-term loyalty discount; ";
-            }
-            else if (customer.YearsWithCompany >= 2)
-            {
-                discountAmount += baseAmount * 0.03m;
-                notes += "basic loyalty discount; ";
-            }
-
-            if (seatCount >= 50)
-            {
-                discountAmount += baseAmount * 0.12m;
-                notes += "large team discount; ";
-            }
-            else if (seatCount >= 20)
-            {
-                discountAmount += baseAmount * 0.08m;
-                notes += "medium team discount; ";
-            }
-            else if (seatCount >= 10)
-            {
-                discountAmount += baseAmount * 0.04m;
-                notes += "small team discount; ";
-            }
-
-            if (useLoyaltyPoints && customer.LoyaltyPoints > 0)
-            {
-                int pointsToUse = customer.LoyaltyPoints > 200 ? 200 : customer.LoyaltyPoints;
-                discountAmount += pointsToUse;
-                notes += $"loyalty points used: {pointsToUse}; ";
-            }
+            decimal discountAmount = discountResult.DiscountAmount;
+            string notes = discountResult.Notes;
 
             decimal subtotalAfterDiscount = baseAmount - discountAmount;
             if (subtotalAfterDiscount < 300m)
