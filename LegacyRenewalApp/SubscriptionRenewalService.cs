@@ -4,6 +4,32 @@ namespace LegacyRenewalApp
 {
     public class SubscriptionRenewalService
     {
+        private readonly ICustomerRepository _customerRepository;
+        private readonly ISubscriptionPlanRepository _planRepository;
+        private readonly IBillingGateway _billingGateway;
+        private readonly RenewalRequestValidator _requestValidator;
+
+            public SubscriptionRenewalService()
+                : this(
+                    new CustomerRepository(),
+                    new SubscriptionPlanRepository(),
+                    new LegacyBillingGatewayAdapter(),
+                    new RenewalRequestValidator())
+            {
+            }
+
+            public SubscriptionRenewalService(
+                ICustomerRepository customerRepository,
+                ISubscriptionPlanRepository planRepository,
+                IBillingGateway billingGateway, 
+                RenewalRequestValidator requestValidator)
+            {
+                _customerRepository = customerRepository;
+                _planRepository = planRepository;
+                _billingGateway = billingGateway;
+                _requestValidator = requestValidator;
+            }
+
         public RenewalInvoice CreateRenewalInvoice(
             int customerId,
             string planCode,
@@ -12,39 +38,31 @@ namespace LegacyRenewalApp
             bool includePremiumSupport,
             bool useLoyaltyPoints)
         {
-            if (customerId <= 0)
-            {
-                throw new ArgumentException("Customer id must be positive");
-            }
+            var request = new RenewalRequest(
+                customerId,
+                planCode, 
+                seatCount, 
+                paymentMethod, 
+                includePremiumSupport, 
+                useLoyaltyPoints
+            );
 
-            if (string.IsNullOrWhiteSpace(planCode))
-            {
-                throw new ArgumentException("Plan code is required");
-            }
+            _requestValidator.Validate(request); 
 
-            if (seatCount <= 0)
-            {
-                throw new ArgumentException("Seat count must be positive");
-            }
+            var normalizedPlanCode = RenewalInputNormalizer.NormalizePlanCode(request.PlanCode);
+            var normalizedPaymentMethod = RenewalInputNormalizer.NormalizePaymentMethod(request.PaymentMethod);
 
-            if (string.IsNullOrWhiteSpace(paymentMethod))
-            {
-                throw new ArgumentException("Payment method is required");
-            }
-
-            string normalizedPlanCode = planCode.Trim().ToUpperInvariant();
-            string normalizedPaymentMethod = paymentMethod.Trim().ToUpperInvariant();
-
-            var customerRepository = new CustomerRepository();
-            var planRepository = new SubscriptionPlanRepository();
-
-            var customer = customerRepository.GetById(customerId);
-            var plan = planRepository.GetByCode(normalizedPlanCode);
+            var customer = _customerRepository.GetById(customerId);
+            if (customer == null)
+            throw new ArgumentException($"Customer with id {customerId} does not exist");
 
             if (!customer.IsActive)
-            {
-                throw new InvalidOperationException("Inactive customers cannot renew subscriptions");
-            }
+            throw new InvalidOperationException("Inactive customers cannot renew subscriptions");
+
+            var plan = _planRepository.GetByCode(normalizedPlanCode);
+            if (plan == null)
+            throw new ArgumentException($"Plan with code {normalizedPlanCode} does not exist");
+
 
             decimal baseAmount = (plan.MonthlyPricePerSeat * seatCount * 12m) + plan.SetupFee;
             decimal discountAmount = 0m;
@@ -202,7 +220,7 @@ namespace LegacyRenewalApp
                 GeneratedAt = DateTime.UtcNow
             };
 
-            LegacyBillingGateway.SaveInvoice(invoice);
+            _billingGateway.SaveInvoice(invoice);
 
             if (!string.IsNullOrWhiteSpace(customer.Email))
             {
@@ -211,7 +229,7 @@ namespace LegacyRenewalApp
                     $"Hello {customer.FullName}, your renewal for plan {normalizedPlanCode} " +
                     $"has been prepared. Final amount: {invoice.FinalAmount:F2}.";
 
-                LegacyBillingGateway.SendEmail(customer.Email, subject, body);
+                _billingGateway.SendEmail(customer.Email, subject, body);
             }
 
             return invoice;
