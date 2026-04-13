@@ -9,6 +9,9 @@ namespace LegacyRenewalApp
         private readonly IBillingGateway _billingGateway;
         private readonly RenewalRequestValidator _requestValidator;
         private readonly DiscountCalculator _discountCalculator;
+        private readonly SupportFeeCalculator _supportFeeCalculator;
+        private readonly PaymentFeeCalculator _paymentFeeCalculator;
+        private readonly TaxCalculator _taxCalculator;
 
             public SubscriptionRenewalService()
                 : this(
@@ -16,7 +19,10 @@ namespace LegacyRenewalApp
                     new SubscriptionPlanRepository(),
                     new LegacyBillingGatewayAdapter(),
                     new RenewalRequestValidator(),
-                    new DiscountCalculator())
+                    new DiscountCalculator(),
+                    new SupportFeeCalculator(), 
+                    new PaymentFeeCalculator(), 
+                    new TaxCalculator())
             {
             }
 
@@ -25,13 +31,19 @@ namespace LegacyRenewalApp
                 ISubscriptionPlanRepository planRepository,
                 IBillingGateway billingGateway, 
                 RenewalRequestValidator requestValidator, 
-                DiscountCalculator discountCalculator)
+                DiscountCalculator discountCalculator,
+                SupportFeeCalculator supportFeeCalculator, 
+                PaymentFeeCalculator paymentFeeCalculator, 
+                TaxCalculator taxCalculator)
             {
                 _customerRepository = customerRepository;
                 _planRepository = planRepository;
                 _billingGateway = billingGateway;
                 _requestValidator = requestValidator;
                 _discountCalculator = discountCalculator;
+                _supportFeeCalculator = supportFeeCalculator;
+                _paymentFeeCalculator = paymentFeeCalculator;
+                _taxCalculator = taxCalculator;
             }
 
         public RenewalInvoice CreateRenewalInvoice(
@@ -87,71 +99,25 @@ namespace LegacyRenewalApp
                 notes += "minimum discounted subtotal applied; ";
             }
 
-            decimal supportFee = 0m;
-            if (includePremiumSupport)
-            {
-                if (normalizedPlanCode == "START")
-                {
-                    supportFee = 250m;
-                }
-                else if (normalizedPlanCode == "PRO")
-                {
-                    supportFee = 400m;
-                }
-                else if (normalizedPlanCode == "ENTERPRISE")
-                {
-                    supportFee = 700m;
-                }
+            var supportFeeResult = _supportFeeCalculator.Calculate(normalizedPlanCode, includePremiumSupport);
+            decimal supportFee = supportFeeResult.SupportFee;
+            notes += supportFeeResult.Notes;
 
-                notes += "premium support included; ";
-            }
+            var paymentFeeResult = _paymentFeeCalculator.Calculate(
+            normalizedPaymentMethod,
+            subtotalAfterDiscount,
+            supportFee);
 
-            decimal paymentFee = 0m;
-            if (normalizedPaymentMethod == "CARD")
-            {
-                paymentFee = (subtotalAfterDiscount + supportFee) * 0.02m;
-                notes += "card payment fee; ";
-            }
-            else if (normalizedPaymentMethod == "BANK_TRANSFER")
-            {
-                paymentFee = (subtotalAfterDiscount + supportFee) * 0.01m;
-                notes += "bank transfer fee; ";
-            }
-            else if (normalizedPaymentMethod == "PAYPAL")
-            {
-                paymentFee = (subtotalAfterDiscount + supportFee) * 0.035m;
-                notes += "paypal fee; ";
-            }
-            else if (normalizedPaymentMethod == "INVOICE")
-            {
-                paymentFee = 0m;
-                notes += "invoice payment; ";
-            }
-            else
-            {
-                throw new ArgumentException("Unsupported payment method");
-            }
+            decimal paymentFee = paymentFeeResult.PaymentFee;
+            notes += paymentFeeResult.Notes;
 
-            decimal taxRate = 0.20m;
-            if (customer.Country == "Poland")
-            {
-                taxRate = 0.23m;
-            }
-            else if (customer.Country == "Germany")
-            {
-                taxRate = 0.19m;
-            }
-            else if (customer.Country == "Czech Republic")
-            {
-                taxRate = 0.21m;
-            }
-            else if (customer.Country == "Norway")
-            {
-                taxRate = 0.25m;
-            }
+            decimal taxAmount = _taxCalculator.Calculate(
+                subtotalAfterDiscount,
+                supportFee,
+                paymentFee,
+                customer.Country);
 
             decimal taxBase = subtotalAfterDiscount + supportFee + paymentFee;
-            decimal taxAmount = taxBase * taxRate;
             decimal finalAmount = taxBase + taxAmount;
 
             if (finalAmount < 500m)
